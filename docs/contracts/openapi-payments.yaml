@@ -1,0 +1,280 @@
+
+openapi: 3.1.0
+info:
+  title: BookShop Payments API
+  version: 1.0.0
+  description: >-
+    Target-state contract for the separate Payments bounded context shown
+    in docs/architecture/context-map.md. This is a design contract only:
+    in the current repository Payment and PaymentsController still reside
+    in BookShop.Orders.* and have not yet been extracted into BookShop.Payments.*.
+servers:
+  - url: http://localhost:5081
+    description: Local development
+  - url: http://payments-api:8080
+    description: Internal Docker Compose network
+tags:
+  - name: Payments
+    description: Payment lifecycle operations owned by the Payments bounded context.
+
+paths:
+  /api/v1/payments:
+    post:
+      tags: [Payments]
+      operationId: initiatePayment
+      summary: Initiate a payment
+      description: Creates a payment attempt for an existing order.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiatePaymentRequest'
+            example:
+              orderId: 6f9619ff-8b86-d011-b42d-00cf4fc964ff
+              amount: 39.98
+              currency: USD
+      responses:
+        '201':
+          description: Payment attempt created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/payments/{id}:
+    get:
+      tags: [Payments]
+      operationId: getPayment
+      summary: Get payment details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the Payment aggregate.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Payment found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/payments/{id}/confirm:
+    post:
+      tags: [Payments]
+      operationId: confirmPayment
+      summary: Confirm a payment
+      description: Confirms a payment with a provider reference after gateway approval.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the Payment aggregate.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmPaymentRequest'
+            example:
+              providerReference: gateway-txn-12345
+      responses:
+        '200':
+          description: Payment confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/payments/{id}/reject:
+    post:
+      tags: [Payments]
+      operationId: rejectPayment
+      summary: Reject a payment attempt
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the Payment aggregate.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Payment attempt rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated UUID reused for retries of the same logical POST operation.
+      schema:
+        type: string
+        format: uuid
+      example: 8e03978e-40d5-43e8-bc93-6894a57f9324
+
+  schemas:
+    InitiatePaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [orderId, amount, currency]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          format: decimal
+          minimum: 0.01
+          maximum: 1000000
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          minLength: 3
+          maxLength: 3
+
+    ConfirmPaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [providerReference]
+      properties:
+        providerReference:
+          type: string
+          minLength: 1
+          maxLength: 200
+
+    Payment:
+      type: object
+      additionalProperties: false
+      required: [id, orderId, amount, currency, status, retryDeadline, providerReference]
+      properties:
+        id:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          minimum: 0.01
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        status:
+          type: string
+          enum: [Pending, Received, Expired]
+        retryDeadline:
+          type: string
+          format: date-time
+        providerReference:
+          type: [string, 'null']
+          maxLength: 200
+
+    ProblemDetails:
+      type: object
+      description: Error body extended with a stable application errorCode.
+      additionalProperties: true
+      required: [title, status, errorCode]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: [string, 'null']
+        instance:
+          type: [string, 'null']
+          format: uri-reference
+        errorCode:
+          type: string
+          minLength: 1
+          pattern: '^[A-Z][A-Z0-9_]{2,63}$'
+
+  responses:
+    BadRequest:
+      description: Invalid request or missing/invalid idempotency key.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFound:
+      description: Payment or referenced order does not exist.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Conflict:
+      description: Operation conflicts with the current payment state or idempotency record.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    UnprocessableEntity:
+      description: A payment domain invariant prevents the requested operation.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ServiceUnavailable:
+      description: Payment Gateway or a required dependency is unavailable.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'

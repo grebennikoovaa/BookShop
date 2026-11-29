@@ -1,0 +1,302 @@
+
+openapi: 3.1.0
+info:
+  title: BookShop Orders API
+  version: 1.0.0
+  description: >-
+    Target Orders microservice contract. Orders is the Core bounded context
+    and coordinates with the separate Payments bounded context.
+    In the current repository, payment code has not yet been extracted
+    from BookShop.Orders.
+servers:
+  - url: http://localhost:5080
+    description: Local development
+  - url: http://orders-api:8080
+    description: Internal Docker Compose network
+tags:
+  - name: Orders
+    description: Order lifecycle operations owned by the Orders bounded context.
+
+paths:
+  /api/v1/orders:
+    post:
+      tags: [Orders]
+      operationId: placeOrder
+      summary: Place an order
+      description: Creates a Pending order. Idempotency prevents duplicate order creation.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaceOrderRequest'
+            example:
+              customerId: 6f9619ff-8b86-d011-b42d-00cf4fc964ff
+              items:
+                - productId: 7f9619ff-8b86-d011-b42d-00cf4fc964ff
+                  quantity: 2
+                  unitPrice: 19.99
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/orders/{id}:
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Get order summary
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the order aggregate.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Order found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderSummary'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/orders/{id}/confirm:
+    post:
+      tags: [Orders]
+      operationId: confirmOrder
+      summary: Confirm an order
+      description: Confirmation is allowed only for a Pending order after payment is received.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the order aggregate.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Order confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/orders/{id}/cancel:
+    post:
+      tags: [Orders]
+      operationId: cancelOrder
+      summary: Cancel an order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the order aggregate.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Order cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated UUID reused for retries of the same logical POST operation.
+      schema:
+        type: string
+        format: uuid
+      example: 8e03978e-40d5-43e8-bc93-6894a57f9324
+
+  schemas:
+    PlaceOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [customerId, items]
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderItemRequest'
+
+    OrderItemRequest:
+      type: object
+      additionalProperties: false
+      required: [productId, quantity, unitPrice]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+        unitPrice:
+          type: number
+          format: decimal
+          minimum: 0.01
+          maximum: 1000000
+
+    OrderSummary:
+      type: object
+      additionalProperties: false
+      required: [id, customerId, status, createdAt, totalAmount, items]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [Pending, Confirmed, Cancelled, Prepared, Delivered]
+        createdAt:
+          type: string
+          format: date-time
+        totalAmount:
+          type: number
+          minimum: 0.01
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+
+    OrderItem:
+      type: object
+      additionalProperties: false
+      required: [productId, quantity, unitPrice, total]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+        unitPrice:
+          type: number
+          minimum: 0.01
+        total:
+          type: number
+          minimum: 0.01
+
+    OperationResult:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 200
+
+    ProblemDetails:
+      type: object
+      description: Error body extended with a stable application errorCode.
+      additionalProperties: true
+      required: [title, status, errorCode]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: [string, 'null']
+        instance:
+          type: [string, 'null']
+          format: uri-reference
+        errorCode:
+          type: string
+          minLength: 1
+          pattern: '^[A-Z][A-Z0-9_]{2,63}$'
+
+  responses:
+    BadRequest:
+      description: Invalid request or missing/invalid idempotency key.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFound:
+      description: Order does not exist.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Conflict:
+      description: Operation conflicts with the current order state or idempotency record.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    UnprocessableEntity:
+      description: A domain invariant prevents the requested operation.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ServiceUnavailable:
+      description: A required downstream service is unavailable.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
