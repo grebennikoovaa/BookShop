@@ -1,5 +1,9 @@
+
+using BookShop.Orders.Application.Abstractions.Messaging;
+using BookShop.Orders.Application.Commands.Orders;
 using BookShop.Orders.Application.Contracts;
 using BookShop.Orders.Application.DTOs;
+using BookShop.Orders.Application.Queries.Orders;
 using BookShop.Orders.Domain.Exceptions;
 using BookShop.Orders.Presentation.Models;
 using Microsoft.AspNetCore.Mvc;
@@ -10,25 +14,60 @@ namespace BookShop.Orders.Presentation.Controllers;
 [Route("api/orders")]
 public class OrdersController : ControllerBase
 {
+    private readonly ICommandHandler<CreateOrderCommand, OrderSummary>
+        _createOrderHandler;
+
+    private readonly ICommandHandler<UpdateOrderCommand, OrderSummary>
+        _updateOrderHandler;
+
+    private readonly ICommandHandler<DeleteOrderCommand, bool>
+        _deleteOrderHandler;
+
+    private readonly IQueryHandler<GetOrderByIdQuery, OrderSummary?>
+        _getOrderByIdHandler;
+
+    private readonly IQueryHandler<
+        GetAllOrdersQuery,
+        IReadOnlyList<OrderSummary>> _getAllOrdersHandler;
+
     private readonly IOrderService _orderService;
 
-    public OrdersController(IOrderService orderService)
+    public OrdersController(
+        ICommandHandler<CreateOrderCommand, OrderSummary> createOrderHandler,
+        ICommandHandler<UpdateOrderCommand, OrderSummary> updateOrderHandler,
+        ICommandHandler<DeleteOrderCommand, bool> deleteOrderHandler,
+        IQueryHandler<GetOrderByIdQuery, OrderSummary?> getOrderByIdHandler,
+        IQueryHandler<GetAllOrdersQuery, IReadOnlyList<OrderSummary>>
+            getAllOrdersHandler,
+        IOrderService orderService)
     {
+        _createOrderHandler = createOrderHandler;
+        _updateOrderHandler = updateOrderHandler;
+        _deleteOrderHandler = deleteOrderHandler;
+        _getOrderByIdHandler = getOrderByIdHandler;
+        _getAllOrdersHandler = getAllOrdersHandler;
         _orderService = orderService;
     }
 
+    // POST /api/orders
     [HttpPost]
     public async Task<ActionResult<OrderSummary>> PlaceOrder(
-        PlaceOrderRequest request)
+        PlaceOrderRequest request,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var items = request.Items.Select(item =>
-                (item.ProductId, item.Quantity, item.UnitPrice));
-
-            var result = await _orderService.PlaceOrderAsync(
+            var command = new CreateOrderCommand(
                 request.CustomerId,
-                items);
+                request.Items.Select(item =>
+                    new OrderItemInput(
+                        item.ProductId,
+                        item.Quantity,
+                        item.UnitPrice)).ToList());
+
+            var result = await _createOrderHandler.HandleAsync(
+                command,
+                cancellationToken);
 
             return CreatedAtAction(
                 nameof(GetOrder),
@@ -45,10 +84,27 @@ public class OrdersController : ControllerBase
         }
     }
 
-    [HttpGet("{id:guid}")]
-    public async Task<ActionResult<OrderSummary>> GetOrder(Guid id)
+    // GET /api/orders
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<OrderSummary>>> GetAllOrders(
+        CancellationToken cancellationToken)
     {
-        var result = await _orderService.GetOrderSummaryAsync(id);
+        var result = await _getAllOrdersHandler.HandleAsync(
+            new GetAllOrdersQuery(),
+            cancellationToken);
+
+        return Ok(result);
+    }
+
+    // GET /api/orders/{id}
+    [HttpGet("{id:guid}")]
+    public async Task<ActionResult<OrderSummary>> GetOrder(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var result = await _getOrderByIdHandler.HandleAsync(
+            new GetOrderByIdQuery(id),
+            cancellationToken);
 
         if (result is null)
         {
@@ -62,6 +118,78 @@ public class OrdersController : ControllerBase
         return Ok(result);
     }
 
+    // PUT /api/orders/{id}
+    [HttpPut("{id:guid}")]
+    public async Task<ActionResult<OrderSummary>> UpdateOrder(
+        Guid id,
+        PlaceOrderRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var command = new UpdateOrderCommand(
+                id,
+                request.Items.Select(item =>
+                    new OrderItemInput(
+                        item.ProductId,
+                        item.Quantity,
+                        item.UnitPrice)).ToList());
+
+            var result = await _updateOrderHandler.HandleAsync(
+                command,
+                cancellationToken);
+
+            return Ok(result);
+        }
+        catch (KeyNotFoundException exception)
+        {
+            return NotFound(new
+            {
+                Code = "ORDER_NOT_FOUND",
+                exception.Message
+            });
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new
+            {
+                Code = "INVALID_ORDER",
+                exception.Message
+            });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Conflict(new
+            {
+                Code = "ORDER_CANNOT_BE_UPDATED",
+                exception.Message
+            });
+        }
+    }
+
+    // DELETE /api/orders/{id}
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> DeleteOrder(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var deleted = await _deleteOrderHandler.HandleAsync(
+            new DeleteOrderCommand(id),
+            cancellationToken);
+
+        if (!deleted)
+        {
+            return NotFound(new
+            {
+                Code = "ORDER_NOT_FOUND",
+                Message = "Order was not found."
+            });
+        }
+
+        return NoContent();
+    }
+
+    // POST /api/orders/{id}/cancel
     [HttpPost("{id:guid}/cancel")]
     public async Task<IActionResult> CancelOrder(Guid id)
     {
@@ -92,6 +220,7 @@ public class OrdersController : ControllerBase
         }
     }
 
+    // POST /api/orders/{id}/confirm
     [HttpPost("{id:guid}/confirm")]
     public async Task<ActionResult<OrderSummary>> ConfirmOrder(Guid id)
     {

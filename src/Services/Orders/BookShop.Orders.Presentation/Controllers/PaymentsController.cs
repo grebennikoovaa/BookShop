@@ -66,6 +66,42 @@ public class PaymentsController : ControllerBase
         }
     }
 
+[HttpPost("{id:guid}/process")]
+public async Task<ActionResult<PaymentStatusResponse>> ProcessPayment(
+    Guid id)
+{
+    try
+    {
+        var result = await _orderService.ProcessPaymentAsync(id);
+        return Ok(result);
+    }
+    catch (DomainException exception)
+    {
+        return UnprocessableEntity(new
+        {
+            exception.Code,
+            exception.Message
+        });
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return NotFound(new
+        {
+            Code = "PAYMENT_NOT_FOUND",
+            exception.Message
+        });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return UnprocessableEntity(new
+        {
+            Code = "PAYMENT_PROCESSING_FAILED",
+            exception.Message
+        });
+    }
+}
+
+
     [HttpPost("{id:guid}/confirm")]
     public async Task<IActionResult> ConfirmPayment(
         Guid id,

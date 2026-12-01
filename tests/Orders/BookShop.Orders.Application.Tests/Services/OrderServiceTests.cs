@@ -1,4 +1,6 @@
+
 using BookShop.Orders.Application.Contracts;
+using BookShop.Orders.Application.Ports;
 using BookShop.Orders.Application.Services;
 using BookShop.Orders.Domain.Aggregates;
 using Moq;
@@ -10,16 +12,20 @@ public class OrderServiceTests
 {
     private readonly Mock<IOrderRepository> _orderRepository;
     private readonly Mock<IPaymentRepository> _paymentRepository;
+    private readonly Mock<IPaymentGatewayPort> _paymentGateway;
     private readonly OrderService _service;
 
     public OrderServiceTests()
     {
         _orderRepository = new Mock<IOrderRepository>();
         _paymentRepository = new Mock<IPaymentRepository>();
+        _paymentGateway = new Mock<IPaymentGatewayPort>();
 
         _service = new OrderService(
             _orderRepository.Object,
-            _paymentRepository.Object);
+            _paymentRepository.Object,
+            _paymentGateway.Object,
+            "USD");
     }
 
     [Fact]
@@ -31,10 +37,7 @@ public class OrderServiceTests
 
         var result = await _service.PlaceOrderAsync(
             Guid.NewGuid(),
-            new[]
-            {
-                (Guid.NewGuid(), 2, 25m)
-            });
+            new[] { (Guid.NewGuid(), 2, 25m) });
 
         Assert.Equal(50m, result.TotalAmount);
         Assert.Equal("Pending", result.Status);
@@ -175,10 +178,7 @@ public class OrderServiceTests
     {
         return Order.PlaceOrder(
             Guid.NewGuid(),
-            new[]
-            {
-                (Guid.NewGuid(), 2, 25m)
-            },
+            new[] { (Guid.NewGuid(), 2, 25m) },
             DateTime.UtcNow);
     }
 }

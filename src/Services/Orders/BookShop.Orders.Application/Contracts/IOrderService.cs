@@ -1,3 +1,4 @@
+
 using BookShop.Orders.Application.DTOs;
 
 namespace BookShop.Orders.Application.Contracts;
@@ -21,6 +22,8 @@ public interface IOrderService
         string providerReference);
 
     Task RejectPaymentAsync(Guid paymentId);
+
+    Task<PaymentStatusResponse> ProcessPaymentAsync(Guid paymentId);
 
     Task<OrderSummary?> GetOrderSummaryAsync(Guid orderId);
 

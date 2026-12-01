@@ -1,5 +1,7 @@
 
 using BookShop.Orders.Application.Contracts;
+using BookShop.Orders.Application.Ports;
+using BookShop.Orders.Infrastructure.Acl;
 using BookShop.Orders.Infrastructure.Persistence;
 using BookShop.Orders.Infrastructure.Persistence.Repositories;
 using BookShop.Orders.Infrastructure.Persistence.Seeders;
@@ -15,8 +17,9 @@ public static class DependencyInjection
         this IServiceCollection services,
         IConfiguration configuration)
     {
-            var useInMemory = bool.TryParse(configuration["Persistence:UseInMemoryDatabase"],
-        out var result) && result;
+        var useInMemory = bool.TryParse(
+            configuration["Persistence:UseInMemoryDatabase"],
+            out var result) && result;
 
         services.AddDbContext<OrderDbContext>(options =>
         {
@@ -42,6 +45,20 @@ public static class DependencyInjection
         services.AddScoped<IOrderRepository, SqlOrderRepository>();
         services.AddScoped<IPaymentRepository, SqlPaymentRepository>();
         services.AddScoped<IOrderDataSeeder, OrderDataSeeder>();
+
+        // Payment Gateway ACL
+        services.AddHttpClient<PaymentGatewayAdapter>(client =>
+        {
+            var baseUrl = configuration["PaymentGateway:BaseUrl"];
+
+            if (!string.IsNullOrWhiteSpace(baseUrl))
+            {
+                client.BaseAddress = new Uri(baseUrl);
+            }
+        });
+
+        services.AddScoped<PaymentGatewayTranslator>();
+        services.AddScoped<IPaymentGatewayPort, PaymentGatewayFacade>();
 
         return services;
     }

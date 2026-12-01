@@ -27,8 +27,30 @@ internal sealed class SqlOrderRepository : IOrderRepository
             .FirstOrDefaultAsync(order => order.Id == id);
     }
 
+    public async Task<Order?> GetForReadAsync(Guid id)
+{
+    return await _dbContext.Orders
+        .AsNoTracking()
+        .Include(order => order.OrderLines)
+        .FirstOrDefaultAsync(order => order.Id == id);
+}
+
+public async Task<IReadOnlyList<Order>> GetAllForReadAsync()
+{
+    return await _dbContext.Orders
+        .AsNoTracking()
+        .Include(order => order.OrderLines)
+        .ToListAsync();
+}
+
     public async Task SaveAsync(Order order)
     {
+        await _dbContext.SaveChangesAsync();
+    }
+
+    public async Task DeleteAsync(Order order)
+    {
+        _dbContext.Orders.Remove(order);
         await _dbContext.SaveChangesAsync();
     }
 }

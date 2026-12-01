@@ -69,6 +69,39 @@ public sealed class Order : AggregateRoot
         return order;
     }
 
+
+
+public void UpdateOrderLines(
+    IEnumerable<(Guid ProductId, int Quantity, decimal UnitPrice)> items)
+{
+    if (Status != OrderStatus.Pending)
+    {
+        throw new InvalidOperationException(
+            "Only pending orders can be updated.");
+    }
+
+    ArgumentNullException.ThrowIfNull(items);
+
+    var updatedLines = items
+        .Select(item => new OrderLine(
+            item.ProductId,
+            item.Quantity,
+            item.UnitPrice))
+        .ToList();
+
+    if (updatedLines.Count == 0)
+    {
+        throw new ArgumentException(
+            "Order must contain at least one item.",
+            nameof(items));
+    }
+
+    _orderLines.Clear();
+    _orderLines.AddRange(updatedLines);
+}
+
+
+
     public void ConfirmOrder(bool paymentReceived, DateTime now)
     {
         if (Status != OrderStatus.Pending || !paymentReceived)
