@@ -1,29 +1,28 @@
-
 openapi: 3.1.0
+
 info:
   title: BookShop Orders API
   version: 1.0.0
-  description: >-
-    Target Orders microservice contract. Orders is the Core bounded context
-    and coordinates with the separate Payments bounded context.
-    In the current repository, payment code has not yet been extracted
-    from BookShop.Orders.
+  description: REST API for order management and payment initiation.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+
 servers:
-  - url: http://localhost:5080
-    description: Local development
-  - url: http://orders-api:8080
-    description: Internal Docker Compose network
+  - url: http://localhost:5171
+
+security: []
+
 tags:
   - name: Orders
-    description: Order lifecycle operations owned by the Orders bounded context.
+    description: Operations for creating, retrieving and managing orders.
 
 paths:
   /api/v1/orders:
     post:
       tags: [Orders]
-      operationId: placeOrder
       summary: Place an order
-      description: Creates a Pending order. Idempotency prevents duplicate order creation.
+      operationId: placeOrder
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -31,70 +30,128 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PlaceOrderRequest'
-            example:
-              customerId: 6f9619ff-8b86-d011-b42d-00cf4fc964ff
-              items:
-                - productId: 7f9619ff-8b86-d011-b42d-00cf4fc964ff
-                  quantity: 2
-                  unitPrice: 19.99
+              $ref: '#/components/schemas/CreateOrderRequest'
       responses:
         '201':
           description: Order created
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the created order
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OrderSummary'
+                $ref: '#/components/schemas/Order'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    get:
+      tags: [Orders]
+      summary: Get orders using cursor pagination
+      operationId: getOrders
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [Pending, Confirmed, Cancelled]
+        - name: customerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: createdFrom
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: createdTo
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [createdAt]
+            default: createdAt
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        '400':
+          description: Invalid pagination, filtering or sorting parameters.
+        '200':
+          description: Paginated orders
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+
+  /api/v1/orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      tags: [Orders]
+      summary: Get an order by ID
+      operationId: getOrderById
+      responses:
+        '200':
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/orders/{orderId}/lines:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    put:
+      tags: [Orders]
+      summary: Replace order lines while the order is Pending
+      operationId: updateOrderLines
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrderLinesRequest'
+      responses:
+        '204':
+          description: Order lines updated
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
 
-  /api/v1/orders/{id}:
-    get:
-      tags: [Orders]
-      operationId: getOrder
-      summary: Get order summary
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: UUID of the order aggregate.
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '200':
-          description: Order found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrderSummary'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-
-  /api/v1/orders/{id}/confirm:
+  /api/v1/orders/{orderId}/confirmation:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
     post:
       tags: [Orders]
+      summary: Confirm an order after payment is received
       operationId: confirmOrder
-      summary: Confirm an order
-      description: Confirmation is allowed only for a Pending order after payment is received.
       parameters:
-        - name: id
-          in: path
-          required: true
-          description: UUID of the order aggregate.
-          schema:
-            type: string
-            format: uuid
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
@@ -102,43 +159,71 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OrderSummary'
-        '400':
-          $ref: '#/components/responses/BadRequest'
+                $ref: '#/components/schemas/Order'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
 
-  /api/v1/orders/{id}/cancel:
+  /api/v1/orders/{orderId}/cancellation:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
     post:
       tags: [Orders]
-      operationId: cancelOrder
       summary: Cancel an order
+      operationId: cancelOrder
       parameters:
-        - name: id
-          in: path
-          required: true
-          description: UUID of the order aggregate.
-          schema:
-            type: string
-            format: uuid
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
       responses:
         '200':
           description: Order cancelled
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '404':
-          $ref: '#/components/responses/NotFound'
+                $ref: '#/components/schemas/Order'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/orders/{orderId}/payments:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      summary: Initiate payment for an order
+      operationId: initiatePayment
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+      responses:
+        '201':
+          description: Payment initiated
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -148,20 +233,26 @@ paths:
 
 components:
   parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: true
-      description: Client-generated UUID reused for retries of the same logical POST operation.
+      description: Stable UUID reused for every retry of the same business operation.
       schema:
         type: string
         format: uuid
-      example: 8e03978e-40d5-43e8-bc93-6894a57f9324
 
   schemas:
-    PlaceOrderRequest:
+    CreateOrderRequest:
       type: object
-      additionalProperties: false
       required: [customerId, items]
       properties:
         customerId:
@@ -171,11 +262,20 @@ components:
           type: array
           minItems: 1
           items:
-            $ref: '#/components/schemas/OrderItemRequest'
+            $ref: '#/components/schemas/OrderLineInput'
 
-    OrderItemRequest:
+    UpdateOrderLinesRequest:
       type: object
-      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderLineInput'
+
+    OrderLineInput:
+      type: object
       required: [productId, quantity, unitPrice]
       properties:
         productId:
@@ -186,16 +286,25 @@ components:
           minimum: 1
         unitPrice:
           type: number
-          format: decimal
-          minimum: 0.01
-          maximum: 1000000
+          exclusiveMinimum: 0
 
-    OrderSummary:
+    PaymentRequest:
       type: object
-      additionalProperties: false
-      required: [id, customerId, status, createdAt, totalAmount, items]
+      required: [amount, currency]
       properties:
-        id:
+        amount:
+          type: number
+          exclusiveMinimum: 0
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          examples: [PLN, EUR]
+
+    Order:
+      type: object
+      required: [orderId, customerId, status, totalAmount]
+      properties:
+        orderId:
           type: string
           format: uuid
         customerId:
@@ -204,98 +313,105 @@ components:
         status:
           type: string
           enum: [Pending, Confirmed, Cancelled, Prepared, Delivered]
-        createdAt:
-          type: string
-          format: date-time
         totalAmount:
           type: number
-          minimum: 0.01
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        _links:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              href:
+                type: string
+              method:
+                type: string
+
+    Payment:
+      type: object
+      properties:
+        paymentId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+        currency:
+          type: string
+        status:
+          type: string
+          enum: [Pending, Received, Expired]
+
+    OrderPage:
+      type: object
+      required: [items, pageSize, hasNextPage]
+      properties:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/OrderItem'
-
-    OrderItem:
-      type: object
-      additionalProperties: false
-      required: [productId, quantity, unitPrice, total]
-      properties:
-        productId:
-          type: string
-          format: uuid
-        quantity:
+            $ref: '#/components/schemas/Order'
+        pageSize:
           type: integer
-          minimum: 1
-        unitPrice:
-          type: number
-          minimum: 0.01
-        total:
-          type: number
-          minimum: 0.01
-
-    OperationResult:
-      type: object
-      additionalProperties: false
-      required: [message]
-      properties:
-        message:
-          type: string
-          minLength: 1
-          maxLength: 200
+          maximum: 100
+        hasNextPage:
+          type: boolean
+        nextCursor:
+          type: [string, 'null']
 
     ProblemDetails:
       type: object
-      description: Error body extended with a stable application errorCode.
-      additionalProperties: true
-      required: [title, status, errorCode]
+      required: [type, title, status, detail, instance, errorCode, traceId]
       properties:
         type:
           type: string
-          format: uri-reference
+          format: uri
         title:
           type: string
-          minLength: 1
         status:
           type: integer
-          minimum: 400
-          maximum: 599
         detail:
-          type: [string, 'null']
+          type: string
         instance:
-          type: [string, 'null']
-          format: uri-reference
+          type: string
         errorCode:
           type: string
-          minLength: 1
-          pattern: '^[A-Z][A-Z0-9_]{2,63}$'
+        traceId:
+          type: string
 
   responses:
     BadRequest:
-      description: Invalid request or missing/invalid idempotency key.
+      description: Invalid request contract
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+
     NotFound:
-      description: Order does not exist.
+      description: Resource not found
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+
     Conflict:
-      description: Operation conflicts with the current order state or idempotency record.
+      description: Aggregate state conflict or idempotency request in progress
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+
     UnprocessableEntity:
-      description: A domain invariant prevents the requested operation.
+      description: Domain invariant or idempotency payload mismatch
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+
     ServiceUnavailable:
-      description: A required downstream service is unavailable.
+      description: Temporary external dependency failure
       content:
         application/problem+json:
           schema:

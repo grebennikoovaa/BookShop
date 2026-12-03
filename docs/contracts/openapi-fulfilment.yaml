@@ -1,0 +1,212 @@
+
+openapi: 3.1.0
+info:
+  title: BookShop Fulfilment API
+  version: 1.0.0
+  description: REST API for shipment preparation and delivery confirmation.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+
+servers:
+  - url: http://localhost:5172
+
+security: []
+
+tags:
+  - name: Fulfilment
+    description: Shipment preparation and delivery confirmation operations.
+
+paths:
+  /api/v1/shipments:
+    post:
+      tags: [Fulfilment]
+      summary: Prepare a shipment for a confirmed order
+      operationId: prepareShipment
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId]
+              properties:
+                orderId:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: Shipment created
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the created shipment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/shipments/{shipmentId}:
+    parameters:
+      - name: shipmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Fulfilment]
+      summary: Get shipment details
+      operationId: getShipmentById
+      responses:
+        '200':
+          description: Shipment details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/shipments/{shipmentId}/delivery-confirmations:
+    parameters:
+      - name: shipmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Fulfilment]
+      summary: Confirm that a prepared shipment was delivered
+      operationId: confirmDelivery
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deliveredAtUtc]
+              properties:
+                deliveredAtUtc:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: Delivery confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Stable UUID reused for every retry of the same business operation.
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    Shipment:
+      type: object
+      required: [shipmentId, orderId, status]
+      properties:
+        shipmentId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [Prepared]
+        preparedAtUtc:
+          type: string
+          format: date-time
+
+    Delivery:
+      type: object
+      required: [deliveryId, shipmentId, status, deliveredAtUtc]
+      properties:
+        deliveryId:
+          type: string
+          format: uuid
+        shipmentId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [Delivered]
+        deliveredAtUtc:
+          type: string
+          format: date-time
+
+    ProblemDetails:
+      type: object
+      required: [type, title, status, detail, instance, errorCode, traceId]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        errorCode:
+          type: string
+        traceId:
+          type: string
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+
+    Conflict:
+      description: Current aggregate state does not allow this operation
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+
+    UnprocessableEntity:
+      description: Domain invariant violation
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+
+    ServiceUnavailable:
+      description: Temporary dependency failure
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
