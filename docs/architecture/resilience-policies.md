@@ -3,19 +3,20 @@
 
 ## 1. Scope
 
-This document defines the resilience policy for the main synchronous
-service-to-service payment call.
+This document defines the resilience policy for the synchronous payment gateway integration.
 
-- Calling service: BookShop.Orders
-- Target service: BookShop.Payments API
-- Outgoing Port: IPaymentGatewayPort
-- Adapter: PaymentGatewayAdapter
-- HTTP operation: POST /api/v1/payments/authorizations
-- Idempotency: one Idempotency-Key is generated before the Retry loop
-  and reused for every attempt.
+- Calling service: `BookShop.Orders`
+- Target: External Payment Gateway
+- Outgoing Port: `IPaymentGatewayPort`
+- ACL Facade: `PaymentGatewayFacade`
+- ACL Adapter: `PaymentGatewayAdapter`
+- Translator: `PaymentGatewayTranslator`
+- HTTP method: `POST`
+- HTTP endpoint: `payments/authorize`
+- Base URL configuration: `PaymentGateway:BaseUrl`
+- Idempotency: one Idempotency-Key is generated before the Retry loop and reused for every attempt.
 
-The payment integration follows the Anti-Corruption Layer boundary
-defined in `context-map.md`.
+The integration is implemented inside the Orders service through the Anti-Corruption Layer in `BookShop.Orders.Infrastructure/Acl`.
 
 ## 2. Resilience parameters
 
@@ -78,12 +79,9 @@ The following errors are excluded from automatic Retry:
 | 409 | orders.order_cannot_be_confirmed | No |
 | 409 | orders.order_cannot_be_cancelled | No |
 
-The `payments.gateway_unavailable` error represents a temporary
-payment dependency failure and is returned through the controlled
-HTTP 503 fallback.
+The `payments.gateway_unavailable` error represents a temporary payment gateway failure and is returned through the controlled HTTP 503 fallback.
 
-A retry must reuse the same Idempotency-Key. A new key must not
-be generated inside the Retry loop.
+A retry must reuse the same Idempotency-Key. A new key must not be generated inside the Retry loop.
 
 ## 4. Diagram 1 — Five-layer resilience pipeline
 
@@ -92,21 +90,25 @@ flowchart LR
     Client["BookShop.Orders<br/>Payment Command Handler"]
     Key["Generate one Idempotency-Key<br/>before Retry loop"]
     Port["IPaymentGatewayPort<br/>AuthorizeAsync"]
+    Facade["PaymentGatewayFacade<br/>ACL"]
     Fallback["1. Fallback<br/>Controlled Fail Fast<br/>HTTP 503 + Retry-After: 15"]
     Total["2. TotalRequestTimeout<br/>16.0 seconds"]
     Retry["3. Retry + Exponential Backoff + Jitter<br/>3 retries<br/>BaseDelay: 1.0 s<br/>Delays: 1 + 2 + 4 s"]
     CB["4. Circuit Breaker + Bulkhead<br/>CB: 50% / 30 s / Min 10 / Break 15 s<br/>Bulkhead: 50 parallel / 25 queued"]
     Attempt["5. AttemptTimeout<br/>2.0 seconds per attempt"]
-    API["BookShop.Payments API<br/>POST /api/v1/payments/authorizations"]
+    Adapter["PaymentGatewayAdapter<br/>HttpClient"]
+    Gateway["External Payment Gateway<br/>POST payments/authorize<br/>Base URL: PaymentGateway:BaseUrl"]
 
     Client --> Key
     Key --> Port
-    Port --> Fallback
+    Port --> Facade
+    Facade --> Fallback
     Fallback --> Total
     Total --> Retry
     Retry --> CB
     CB --> Attempt
-    Attempt --> API
+    Attempt --> Adapter
+    Adapter --> Gateway
 
     Retry -.->|"Retry only: 502, 503, 504, 408, 429, Timeout, Network"| Retry
     Retry -.->|"Do not retry: 400, 401, 403, 404, 422"| Fallback
@@ -122,8 +124,7 @@ The pipeline order from outside to inside is:
 4. Circuit Breaker and Bulkhead
 5. AttemptTimeout
 
-The Idempotency-Key is generated once before Retry and reused
-for every HTTP attempt.
+The Idempotency-Key is generated once before Retry and reused for every HTTP attempt.
 
 ## 5. Diagram 2 — Circuit Breaker, Retry and Fallback during an outage
 
@@ -132,28 +133,35 @@ sequenceDiagram
     autonumber
     actor Customer
     participant Orders as BookShop.Orders
+    participant Port as IPaymentGatewayPort
     participant Retry as Retry Policy
     participant CB as Circuit Breaker
-    participant API as BookShop.Payments API
+    participant Adapter as PaymentGatewayAdapter
+    participant Gateway as External Payment Gateway
     participant Fallback as Fallback
 
-    Customer->>Orders: POST payment request
+    Customer->>Orders: Initiate payment
     Orders->>Orders: Generate Idempotency-Key K1 once
-    Orders->>Retry: Authorize payment with K1
+    Orders->>Port: AuthorizeAsync(paymentId, amount)
+    Port->>Retry: Send request with K1
 
     loop Up to 4 total attempts, same K1
         Retry->>CB: Send attempt
-        CB->>API: POST /api/v1/payments/authorizations
-        API-->>CB: HTTP 503 or Timeout
+        CB->>Adapter: Forward authorization
+        Adapter->>Gateway: POST payments/authorize
+        Gateway-->>Adapter: HTTP 503 or Timeout
+        Adapter-->>CB: Transient failure
         CB-->>Retry: Transient failure
-        Note over Retry,CB: Retry uses exponential backoff and jitter
+        Note over Retry,CB: Exponential Backoff + Jitter
     end
 
     Note over CB: At least 10 calls in 30 s<br/>and failure ratio >= 50%
     CB->>CB: CLOSED -> OPEN
 
     Customer->>Orders: New payment request
-    Orders->>Retry: Authorize payment with new key K2
+    Orders->>Orders: Generate new key K2
+    Orders->>Port: AuthorizeAsync(paymentId, amount)
+    Port->>Retry: Send request with K2
     Retry->>CB: Send attempt
     CB-->>Retry: BrokenCircuitException (0 ms)
     Note over Retry: BrokenCircuitException is not retried
@@ -164,26 +172,31 @@ sequenceDiagram
     Note over CB: After BreakDuration = 15 s
     CB->>CB: OPEN -> HALF-OPEN
     Retry->>CB: Probe request
-    CB->>API: Test payment request
+    CB->>Adapter: Forward probe
+    Adapter->>Gateway: POST payments/authorize
+    Gateway-->>Adapter: Probe response
+    Adapter-->>CB: Probe result
 
-    alt Payment service is healthy
-        API-->>CB: HTTP 200
+    alt Payment gateway is healthy
         CB->>CB: HALF-OPEN -> CLOSED
-    else Payment service still fails
-        API-->>CB: HTTP 503 or Timeout
+        CB-->>Retry: Success
+    else Payment gateway still fails
         CB->>CB: HALF-OPEN -> OPEN
         Note over CB: Reset BreakDuration = 15 s
+        CB-->>Retry: BrokenCircuitException
+        Retry->>Fallback: Final failure
+        Fallback-->>Orders: payments.gateway_unavailable
+        Orders-->>Customer: HTTP 503 + Retry-After: 15
     end
 ```
 
 ## 6. Fallback strategy
 
 Payment authorization is a critical financial write operation.
-The system must never return a fake successful or declined payment
-when the payment dependency is unavailable.
 
-When the Circuit Breaker is OPEN, or all permitted retries fail,
-the system uses Controlled Fail Fast:
+The system must never return a fake successful or declined payment when the payment gateway is unavailable.
+
+When the Circuit Breaker is OPEN, or all permitted retries fail, the system uses Controlled Fail Fast:
 
 - Return HTTP 503 Service Unavailable.
 - Return RFC 9457 Problem Details.
@@ -199,8 +212,7 @@ the system uses Controlled Fail Fast:
 - [x] Retry uses Exponential Backoff and Jitter.
 - [x] The same Idempotency-Key is used for every retry.
 - [x] Business errors 400, 404 and 422 are excluded from ShouldHandle.
-- [x] Circuit Breaker uses a 30-second sampling window,
-      10 minimum calls, 50% failure ratio and 15-second break duration.
+- [x] Circuit Breaker uses a 30-second sampling window, 10 minimum calls, 50% failure ratio and 15-second break duration.
 - [x] Bulkhead isolates the outgoing payment dependency.
 - [x] Circuit Breaker OPEN rejects calls without a network request.
 - [x] Half-Open allows a probe and transitions according to its result.
